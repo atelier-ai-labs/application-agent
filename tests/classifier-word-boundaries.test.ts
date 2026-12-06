@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { classifyLeverApplicationField } from "../application-agent/src/domain/leverBrowserExecutor";
+import type { ApplicationFieldType } from "../application-agent/src/domain/executor";
 
 // Short keywords only match whole words (ported from PR #7, 2026-11-20).
-const classify = (label: string, id = "q", type = "text") => classifyLeverApplicationField({ id, label, type });
+const classify = (label: string, id = "q", type: ApplicationFieldType = "text") => classifyLeverApplicationField({ id, label, type });
 
 describe("classifier word boundaries", () => {
   it("does not match keywords hidden inside other words", () => {
