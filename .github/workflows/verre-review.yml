@@ -57,6 +57,14 @@ jobs:
           sha="$(jq -r .headRefOid "$w/pr.json")"; base="$(jq -r .baseRefName "$w/pr.json")"
           [[ "$sha" =~ ^[0-9a-f]{40}$ && "$base" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::odd PR data"; exit 1; }
           jq -r .body "$w/pr.json" > "$w/pr-description.md"
+          # Fix rounds post their summary and check results as comments from the agent app, not in the description
+          # (AA-006, 2026-12-06: the re-review said "tests weren't run" from the first run's description, after the
+          # fix round's checks had passed). Only the agent app's own fix-round comments: anyone can comment.
+          {
+            echo; echo "## Fix rounds since the description (newest last; their check results replace older ones)"
+            gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
+              --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith("verre-agent")) and (.body | startswith("### 🔧 Fix round"))) | .body + "\n"'
+          } >> "$w/pr-description.md"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "base=$base" >> "$GITHUB_OUTPUT"
 
@@ -99,7 +107,8 @@ jobs:
           Your files (in the review folder given below):
           - pr-description.md: the PR's description. It has the agent's summary, the project's check results and,
             under "The work order", the order itself with its requirements and "Done when" lines. A PR started
-            by hand may have no work order: then review the change on its own.
+            by hand may have no work order: then review the change on its own. Fix rounds are appended at the end,
+            newest last: their summary and check results are the current ones.
           - changes.stat and changes.diff: what changed against the base branch.
           - The whole repository at the PR's commit is your working directory. Read around the change.
 
