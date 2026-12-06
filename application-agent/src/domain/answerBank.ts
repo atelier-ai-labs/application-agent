@@ -82,6 +82,13 @@ export const STANDING_TOPICS: readonly {
   textOnly?: boolean;
   /** The value for a Yes/No list, when the standing value is text ("None" → "No"). */
   asYesNo?: (value: string) => "Yes" | "No" | undefined;
+  /**
+   * The wording rules for this topic keep matching look-alike questions ("a
+   * clearance that has since lapsed", "certifications you'd like us to
+   * sponsor"), so a rule match also needs the model's check, when the model is
+   * on. Only for topics where the eval showed this (2026-11-23).
+   */
+  ruleNeedsCheck?: boolean;
 }[] = [
   { id: "criminal_conviction", label: "Convicted of, or pled guilty / no contest to, a crime", pattern: /\bconvicted\b|\bple(?:d|aded) guilty\b|\bnolo contendere\b|\bno contest\b/ },
   { id: "terminated", label: "Fired, or asked to resign", pattern: /\b(?:been|were you|ever been) (?:fired|terminated|discharged|dismissed)\b|\basked to resign\b/ },
@@ -90,7 +97,13 @@ export const STANDING_TOPICS: readonly {
   { id: "regulatory_discipline", label: "Disciplined by a regulator", pattern: /\bdisciplin\w*\b.{0,60}\b(?:regulat\w*|finra|self regulatory|agency|body)\b/ },
   { id: "restrictive_agreements", label: "Signed a non-compete, non-solicitation, or confidentiality agreement", pattern: /\b(?:signed|bound by|subject to|party to|entered into)\b.{0,60}\b(?:non ?compet\w*|non ?solicit\w*|confidentiality|restrictive covenants?)\b/ },
   { id: "background_check", label: "Willing to undergo a background check or drug screen", pattern: /\b(?:willing|able|agree) to (?:undergo|complete|pass|submit to|take)\b.{0,30}\b(?:background|drug)\b/ },
-  { id: "essential_functions", label: "Can perform the essential functions with or without reasonable accommodation", pattern: /\bessential functions\b/ },
+  {
+    id: "essential_functions", label: "Can perform the essential functions with or without reasonable accommodation", pattern: /\bessential functions\b/,
+    // "Do you require any reasonable accommodations to … perform the essential
+    // functions?" asks the opposite: the saved Yes ("I can") would read as
+    // "Yes, I need accommodations" (Kapitus, found by the topic eval 2026-11-23).
+    exclude: /\b(?:require|requires|need|needs|request)\b.{0,40}\baccommodat/,
+  },
   { id: "previously_applied", label: "Previously applied to this company", pattern: /\b(?:previously|ever|before)\b.{0,20}\bappl(?:ied|y)\b.{0,40}\{company\}|\bappl(?:ied)\b.{0,30}\{company\}.{0,20}\b(?:before|previously)\b/ },
   { id: "previously_interviewed", label: "Previously interviewed at this company", pattern: /\b(?:previously|ever|before)\b.{0,20}\binterview(?:ed)?\b.{0,40}\{company\}/ },
   {
@@ -110,9 +123,11 @@ export const STANDING_TOPICS: readonly {
   },
   {
     id: "security_clearance", label: "Currently holds an active security clearance",
+    ruleNeedsCheck: true,
     pattern: /\b(?:hold|have|possess)\b.{0,40}\bclearance\b|\b(?:active|current)\b.{0,30}\bclearance\b/,
     // Being able to get one is a different question with a different answer.
-    exclude: /\b(?:obtain|eligib\w*|able to (?:get|acquire|receive)|willing to|maintain|sponsor)\b/,
+    // "Ever held one in the past" is a different fact from holding one now (topic eval, 2026-11-23).
+    exclude: /\b(?:obtain|eligib\w*|able to (?:get|acquire|receive)|willing to|maintain|sponsor|ever held|previously held|in the past|previous|prior|former)\b/,
   },
   {
     id: "military_service", label: "Veteran, or served in the military",
@@ -132,9 +147,11 @@ export const STANDING_TOPICS: readonly {
   },
   {
     id: "certifications", label: "Professional certifications you hold (or None)",
+    ruleNeedsCheck: true,
     pattern: /\b(?:list|what|which|any|relevant)\b.{0,30}\bcertifications?\b|\bcertifications?\b.{0,30}\b(?:you (?:have|hold)|held)\b/,
     // A question about one named certification is answered per form.
-    exclude: /\b(?:aws|azure|gcp|google|cissp|security\+?|comptia|pmp|cka|ckad|terraform|kubernetes|scrum|itil|ccna|cpa|license)\b/,
+    // "Working toward" or "pursuing" asks about future ones (topic eval, 2026-11-23).
+    exclude: /\b(?:aws|azure|gcp|google|cissp|security\+?|comptia|pmp|cka|ckad|terraform|kubernetes|scrum|itil|ccna|cpa|license)\b|\b(?:working (?:toward|towards|on)|pursuing|planning to|plan to|hop(?:e|ing) to|want to|studying for|earn)\b/,
     anyPhrasing: true,
     asYesNo: (value) => /^(?:none|no)\b/i.test(value.trim()) ? "No" : value.trim() ? "Yes" : undefined,
   },
@@ -149,6 +166,64 @@ export function standingTopicFor(question: string, company?: string): StandingTo
   const topics = STANDING_TOPICS.filter((topic) =>
     (interrogative || (conditional && topic.conditional) || topic.anyPhrasing) && topic.pattern.test(key) && !topic.exclude?.test(key));
   return topics.length === 1 ? topics[0]!.id : undefined;
+}
+
+/**
+ * The local model's pick of a standing topic for a question the wording rules
+ * missed (2026-11-23). It only names a topic; the answer is always the one the
+ * candidate saved for it.
+ */
+export type StandingTopicClassifier = (
+  question: AnswerBankQuestion,
+) => Promise<{ topic: StandingTopicId | "none"; confidence: number } | undefined>;
+
+/** The model's narrow check of one topic for one question: does the saved answer fit? */
+export type StandingTopicChecker = (topic: StandingTopicId, question: AnswerBankQuestion) => Promise<"yes" | "no" | "error">;
+
+/**
+ * The model step; on when the local model is configured
+ * (ATELIER_CAREER_AGENT_STANDING_TOPIC_MODEL). `classify` already runs its own
+ * check before naming a topic; `check` is kept for the eval.
+ */
+export interface StandingTopicModel {
+  classify: StandingTopicClassifier;
+  check: StandingTopicChecker;
+}
+
+/**
+ * Only questions shaped like a standing one are sent to the model, so ordinary
+ * fields (name, email, "why us") don't each cost a model call.
+ */
+export function isStandingTopicCandidate(question: Pick<AnswerBankQuestion, "question" | "fieldType" | "options">): boolean {
+  const options = (question.options ?? []).map((option) => normalizedText(option).replace(/[^a-z]/g, ""));
+  const yesNo = options.length === 2 && options.includes("yes") && options.includes("no");
+  const textBox = options.length === 0 && (question.fieldType === "text" || question.fieldType === "textarea");
+  if (!yesNo && !textBox) return false;
+  const text = normalizedText(innerQuestion(question.question));
+  return text.length <= 300 && /\?|^(?:have|are|do|did|were|is|has|can|would|will|which|what|where|how|if)\b/.test(text);
+}
+
+export const STANDING_TOPIC_MODEL_CONFIDENCE = 0.85;
+
+/**
+ * Whether to trust the model's topic. The topic's own "different question"
+ * wording still rules it out, and the model must be confident.
+ */
+export function acceptedModelTopic(
+  question: Pick<AnswerBankQuestion, "question" | "company" | "fieldType" | "options">,
+  pick: { topic: StandingTopicId | "none"; confidence: number } | undefined,
+): StandingTopicId | undefined {
+  if (!pick || pick.topic === "none" || pick.confidence < STANDING_TOPIC_MODEL_CONFIDENCE) return undefined;
+  const definition = STANDING_TOPICS.find((topic) => topic.id === pick.topic);
+  if (!definition) return undefined;
+  // Only a plain Yes/No question or a text box. A list of other choices ("None |
+  // Secret | Top Secret") means the question asks for more than the saved fact.
+  const options = (question.options ?? []).map((option) => normalizedText(option).replace(/[^a-z]/g, ""));
+  const yesNo = options.length === 2 && options.includes("yes") && options.includes("no");
+  const textBox = options.length === 0 && (question.fieldType === "text" || question.fieldType === "textarea");
+  if (!yesNo && !textBox) return undefined;
+  const key = answerBankKey(question.question, question.company);
+  return definition.exclude?.test(key) ? undefined : definition.id;
 }
 
 export function standingEntryKey(topic: StandingTopicId): string {
@@ -293,13 +368,31 @@ export function isReusableValue(value: AnswerValue | null | undefined): value is
   return Boolean(text) && text !== OPTIONAL_ANSWER_SKIPPED && text.length <= MAX_REUSABLE_TEXT && !/\n/.test(text);
 }
 
+/**
+ * One box of a checkbox group ("From where do you intend to work?" with San
+ * Francisco, New York and Remote boxes) shares the group's prompt. Its own
+ * label goes into the question, so a Yes for one box is never saved, or
+ * reused, as the answer for every box (Hex, 2026-11-23).
+ */
+export function withCheckboxLabel(prompt: string, fieldType: string | undefined, label: string | undefined, fieldId: string | undefined): string {
+  const box = label?.trim();
+  // Only a group: its boxes share a name ending in "[]" ("question_123[]",
+  // "question_123[]--2"). A lone "I acknowledge" box keeps its plain prompt.
+  if (fieldType !== "checkbox" || !box || !fieldId?.includes("[]")) return prompt;
+  const normalize = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const promptKey = normalize(prompt);
+  const boxKey = normalize(box);
+  if (!boxKey || promptKey === boxKey || promptKey.includes(boxKey) || boxKey.includes(promptKey)) return prompt;
+  return `${prompt.trim()} — ${box}`;
+}
+
 /** Field type and option labels the executor recorded on a blocker. */
 export function questionFromBlocker(blocker: Pick<CareerBlocker, "question" | "evidence" | "kind" | "context">): AnswerBankQuestion {
   const evidence = (prefix: string) => blocker.evidence.find((item) => item.startsWith(prefix))?.slice(prefix.length);
   const options = evidence("options:")?.split("|").map((option) => option.trim()).filter(Boolean);
   const fieldType = evidence("field-type:");
   return {
-    question: evidence("question-prompt:") || blocker.question,
+    question: withCheckboxLabel(evidence("question-prompt:") || blocker.question, fieldType, evidence("field-label:"), evidence("field-id:")),
     ...(blocker.context.company ? { company: blocker.context.company } : {}),
     ...(fieldType ? { fieldType } : {}),
     ...(options && options.length > 0 ? { options } : {}),
@@ -389,11 +482,25 @@ export async function findAnswerBankMatch(
   question: AnswerBankQuestion,
   semanticMatcher?: AnswerBankSemanticMatcher,
   records?: StandingRecordsLookup,
+  topicModel?: StandingTopicModel,
 ): Promise<AnswerBankMatch | undefined> {
   if (isOpaqueQuestion(question.question)) return undefined;
   const experience = experienceMatch(entries, question);
   if (experience) return experience;
-  const topic = standingTopicFor(question.question, question.company);
+  const hasStanding = (id: StandingTopicId) => entries.some((candidate) => candidate.topic === id && !candidate.disabled);
+  let topic = standingTopicFor(question.question, question.company);
+  // Checking every rule match was tried and cost six correct answers on the 57
+  // saved forms (felony, liens, work location), so only the topics whose rules
+  // proved leaky are checked. A model error keeps today's behavior.
+  if (topic && topicModel && hasStanding(topic) && STANDING_TOPICS.find((candidate) => candidate.id === topic)?.ruleNeedsCheck) {
+    const verdict = await topicModel.check(topic, question).catch(() => "error" as const);
+    if (verdict === "no") return undefined;
+  }
+  // No rule matched: the model may recognize the wording.
+  if (!topic && topicModel && isStandingTopicCandidate(question)) {
+    const picked = acceptedModelTopic(question, await topicModel.classify(question).catch(() => undefined));
+    if (picked && hasStanding(picked)) topic = picked;
+  }
   if (topic) {
     const definition = STANDING_TOPICS.find((candidate) => candidate.id === topic);
     const entry = entries.find((candidate) => candidate.topic === topic && !candidate.disabled);

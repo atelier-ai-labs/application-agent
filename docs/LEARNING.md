@@ -197,3 +197,68 @@ keys short at a hidden NUL character (fixed by storing bytes), and switching sto
 some tests had been writing into the real state file (now they use a temporary database).
 Interview line: "I verified the migration by reading every value back before retiring the old
 file, and that check caught a data-loss bug before it shipped."
+
+## Two job sites, two names for the same thing: Hex's checkbox group (2026-11-23)
+
+**What happened.** Hex asked "From where do you intend to work?" with three checkboxes: San
+Francisco (Hybrid), New York City (Hybrid) and Remote - US. Slack showed me the same question
+three times, each with Yes/No, and none of them said which box it was about.
+
+**Why.** The agent already knew how to treat a group of checkboxes as one question with the boxes
+as its options. But it found the group by the boxes' shared name, and it only knew Greenhouse's
+naming (`question_1[]_0`, `question_1[]_1`). Hex uses Ashby, which names the same thing
+`question_1[]`, `question_1[]--2`, `question_1[]--3`. Not recognized as a group, each box was
+asked on its own. A second rule that ticks the box matching my preferred work location also
+missed this wording ("from where do you intend to work" instead of "where would you like to work").
+
+**The fix.**
+- The group check reads both naming styles.
+- The location rule knows the new wording, and reads the preference from the profile instead of
+  assuming Remote, so it works for someone who prefers an office.
+- As a safety net, a box that still gets asked alone now names its box. The answer bank also
+  saves it under that name. Before, a Yes for the San Francisco box would have been saved as "Yes"
+  to the whole question and reused for every box.
+
+**Checked by** the form replay: Hex went from 4 questions to 1 and no other form changed. The
+live application was reopened and ticked Remote by itself.
+
+**What I'd say in an interview.** "Supporting a second vendor exposed an assumption: the code
+recognized a concept by one vendor's naming. I made the check cover both naming styles, and
+added a safety net so a mistake there can't turn into a wrong answer being saved and reused."
+
+## Measure before you switch it on: letting the model recognize questions (2026-11-23)
+
+**The problem.** The agent recognizes "standing" questions (clearance, related to an employee,
+non-compete, criminal record…) by wording rules. Every new phrasing ("over the age of 18",
+"family ties to current staff") was a miss, so it came to me, and fixing it meant writing one
+more rule. I wanted the local model to recognize the question, without ever letting it write
+the answer.
+
+**Eval first.** Before changing any real behavior I wrote 84 test questions: real ones from my
+saved forms, rewordings, and traps that look similar but need a different answer ("laid off" vs
+"fired", "first time applying?" where Yes means the opposite, "where do you live" vs "where will
+you work from"). Each result is right, asked a person, or **wrong**. Wrong is the only error
+that matters: it puts a saved answer on a question it doesn't fit.
+
+**What the numbers said.**
+- Building the eval alone found a real bug in the existing rules: "Do you **require**
+  accommodations to perform the essential functions?" matched "**can** perform the essential
+  functions", where my saved answer is Yes.
+- The model on its own caught every miss but made 12 wrong picks, **all at confidence 1.00**.
+  A small model's self-reported confidence was worthless as a safety signal.
+- A second, narrower call ("restate what this asks; does the saved answer fully answer it?")
+  took that to 0 wrong.
+- I had tuned that second call while looking at the traps, so I wrote 30 held-out questions and
+  scored them once. Today's rules got 2 wrong on them; rules plus the model's check got 0
+  wrong, and questions that reach me fell from 12 to 8.
+
+**Design choices.**
+- The model picks from a fixed list (a JSON enum), and code supplies the answer.
+- A pick only counts on a plain Yes/No or a text box.
+- If the model is down, it falls back to today's behavior.
+
+**What I'd say in an interview.** "I didn't trust the model's confidence. I measured it, and
+it was 1.00 on every wrong answer. I built an eval that separates 'asked a person' from 'wrong',
+since only wrong is harmful. I added a verification step, and kept a held-out set so I wasn't
+grading my own homework. The eval also caught a bug in the old rule-based code, which tells you
+the eval was worth having on its own."

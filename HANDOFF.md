@@ -273,6 +273,39 @@ the day (6cba053). Everything after that is on the branch only.
   Each alert key repeats at most once a day (`alerts-sent.v0` in state).
   `ATELIER_AGENT_ALERTS=disabled` turns off the listener checks. The Muse 404 should produce the
   first real alert on the next daily run.
+- **Zero applications 11-25 to 11-27 (fixed 11-27, 1b4eb82).** The apply step picked 3 jobs, then
+  the one-per-company rule skipped all of them (second roles at Cohere, Hex, Render, Supabase,
+  Temporal), and skipped picks used up the slots. It now walks the ranked list until the free
+  windows are used (up to 12 skips), and `noApplicationsAlert` posts "No applications started
+  tonight". 36 Ready rows are at new companies. Nate took the night off; first run with the fix is
+  11-28. Source alert: Featherless AI's Ashby board 404s (harmless); The Muse still 404.
+- **Standing-topic model ON (11-23, 0b1b067).** Off switch: `ATELIER_CAREER_AGENT_STANDING_TOPIC_MODEL=disabled`.
+  Additive only; rule matches are checked by the model only for `ruleNeedsCheck` topics
+  (security_clearance, certifications). Eval: main 78/8/0, held-out 25/5/0 (held-out partly tuned
+  now: write fresh cases before the next prompt change). Replay off→on 167→166, nothing lost.
+  New standing answers set by Nate: military No, clearance No, notice 2 weeks, certifications None,
+  work_location "Remote from Pittsburgh, PA". Profile `identity.location` → Pittsburgh (street and
+  ZIP unchanged; backup in .local/career-agent/profile.json.before-pittsburgh-*.backup).
+  WSL memory raised to 10GB by Nate (.wslconfig): it had 7.3GB with swap full and Ollama under
+  memory pressure (model was on the GPU all along).
+- **Standing-topic eval + model matcher (11-23, 15f3c50), NOT switched on.**
+  `npm run career-agent:eval-topics [-- --holdout|--rules-only]`. Cases in
+  `application-agent/evals/standing-topic-{cases,holdout}.json`; when a held-out case drives a
+  prompt change, move it to cases and write a fresh one. Classifier =
+  `automation/answerBank/ollamaStandingTopicClassifier.ts` (topic enum + second "check" call);
+  `acceptedModelTopic` guards it (Yes/No or text box only, confidence, topic `exclude`). Results:
+  main 65/19/0 → 70/14/0, held-out 16/12/2 → 22/8/0 (right/asked/wrong) with the check also run on
+  rule picks. Next: wire into `findAnswerBankMatch` (classifier when rules miss, checker on rule
+  picks), behind an env switch, then compare on the form replay.
+- **Age wording (11-23, ece0cb6):** "Are you over the age of 18?" now answers Yes like "18 or older".
+  Host NOT restarted yet (Hex's window was open on a post-Submit CAPTCHA), so the running host still
+  has the old rule; Supabase's age question was left for Nate to tap.
+- **Hex checkbox group (11-23, f9a89b6):** Ashby names group boxes `q[]`, `q[]--2`; `checkboxGroupKey`
+  only knew Greenhouse's `q[]_0`, so each box went to Slack as a bare Yes/No. Fixed, plus the
+  work-location rule now matches "from where do you intend to work?" and reads
+  `preferredWorkLocation` (falls back to Remote when only `workPreferences.remote` is set). A lone
+  group box names its label in Slack and in the answer-bank key. Host and listener restarted;
+  Hex reopened, only "How did you hear about Hex?" is left.
 - **OpenAI Applied AI Engineer, Enterprise – EDU skipped (11-19):** the form required an active
   Full Scope Polygraph clearance and 5 days on-site in Maryland. Nate's call.
 - **MCA Connect skipped** (16 questions; Nate's call, no automatic cap). Its second role was
