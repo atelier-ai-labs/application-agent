@@ -20,6 +20,8 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci
+      - name: Browser for the Playwright tests
+        run: npx playwright install --with-deps chromium
       - name: Typecheck
         run: npx tsc -b
       - name: Unit tests
