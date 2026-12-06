@@ -104,9 +104,11 @@ jobs:
             workflow runs it again itself and puts the result in the pull request.
           - Don't edit anything under .github/workflows or .verre, and don't read, print or change secrets or
             .env files.
+          - Change files only with the Edit, MultiEdit and Write tools. Bash is for the commands allowed here (tests,
+            linters, installs, git status and diff); a script that rewrites files is refused, and its change is lost.
           - Finally, write a short summary to the summary path given below: what you changed, how you checked each
             "Done when" item, and anything you weren't sure about. If you can't do the work, change nothing and
-            write why there.
+            write why there. Describe only changes you actually made: if a step was refused or didn't work, say so.
 
           INTRO
             echo "The summary path is: $RUNNER_TEMP/verre/summary.md"
