@@ -124,6 +124,31 @@ describe("SQLite state storage", () => {
     opened.close();
   });
 
+  it("starts normally once another process releases a real exclusive lock on the database", async () => {
+    const { directory, db } = location();
+    const holder = join(directory, "holder.mjs");
+    writeFileSync(holder, `
+      import { DatabaseSync } from "node:sqlite";
+      const db = new DatabaseSync(process.argv[2]);
+      db.exec("CREATE TABLE seed (id INTEGER); BEGIN EXCLUSIVE;");
+      console.log("locked");
+      setTimeout(() => { db.exec("COMMIT"); db.close(); }, 1500);
+    `);
+    const child = spawn(process.execPath, ["--no-warnings", holder, db], { stdio: ["ignore", "pipe", "inherit"] });
+    const exited = new Promise<number>((resolvePromise) => child.on("exit", (code) => resolvePromise(code ?? 1)));
+    await new Promise<void>((resolvePromise, reject) => {
+      child.stdout!.once("data", () => resolvePromise());
+      child.on("error", reject);
+    });
+    const started = Date.now();
+    // Synchronous, like listener startup: blocks until the other process lets go.
+    const storage = new SqliteKeyValueStorage(db);
+    expect(Date.now() - started).toBeGreaterThan(500);
+    storage.setItem("k", "v");
+    expect(new SqliteKeyValueStorage(db).getItem("k")).toBe("v");
+    expect(await exited).toBe(0);
+  }, 30_000);
+
   it("gives up on a database that stays busy, and does not retry other errors", () => {
     const { db } = location();
     let attempts = 0;
