@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { SqliteKeyValueStorage } from "../application-agent/automation/runtime/sqliteKeyValueStorage";
+import { SqliteKeyValueStorage, openDatabaseWhenFree } from "../application-agent/automation/runtime/sqliteKeyValueStorage";
 import { FileKeyValueStorage } from "../application-agent/automation/runtime/fileKeyValueStorage";
 import { openStateStorage } from "../application-agent/automation/runtime/stateStorage";
 import { LocalStorageCareerRepository } from "../application-agent/src/persistence/careerRepository";
@@ -110,5 +110,27 @@ describe("SQLite state storage", () => {
     const fromJsonPath = openStateStorage(json);
     expect(fromJsonPath).toBeInstanceOf(SqliteKeyValueStorage);
     expect(fromJsonPath.getItem("k")).toBe("v");
+  });
+
+  it("waits and retries a busy database on startup, then opens normally", () => {
+    const { db } = location();
+    let attempts = 0;
+    const opened = openDatabaseWhenFree(db, (connection) => {
+      if (++attempts < 3) throw Object.assign(new Error("database is locked"), { errcode: 5 });
+      connection.exec("CREATE TABLE ok (id INTEGER)");
+    }, 5_000, 5);
+    expect(attempts).toBe(3);
+    expect(opened.prepare("SELECT count(*) AS n FROM ok").get()).toEqual({ n: 0 });
+    opened.close();
+  });
+
+  it("gives up on a database that stays busy, and does not retry other errors", () => {
+    const { db } = location();
+    let attempts = 0;
+    expect(() => openDatabaseWhenFree(db, () => { attempts++; throw new Error("database is locked"); }, 50, 5)).toThrow("locked");
+    expect(attempts).toBeGreaterThan(1);
+    attempts = 0;
+    expect(() => openDatabaseWhenFree(db, () => { attempts++; throw new Error("syntax error"); }, 5_000, 5)).toThrow("syntax");
+    expect(attempts).toBe(1);
   });
 });

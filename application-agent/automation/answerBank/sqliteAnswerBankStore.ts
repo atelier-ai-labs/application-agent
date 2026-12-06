@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { isAnswerBankEntry, type AnswerBankEntry, type AnswerBankStore } from "../../src/domain/answerBank";
 import { stateDatabasePath } from "../runtime/stateStorage";
+import { openDatabaseWhenFree } from "../runtime/sqliteKeyValueStorage";
 
 /** The old home of the bank: a JSON file next to the state database. */
 export const LEGACY_ANSWER_BANK_FILE = ".local/career-agent/answer-bank.json";
@@ -42,11 +43,9 @@ export class SqliteAnswerBankStore implements AnswerBankStore {
     this.path = resolve(databasePath);
     this.ownerId = options.ownerId ?? LOCAL_OWNER;
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
-    this.db = new DatabaseSync(this.path);
-    this.db.exec(`
+    this.db = openDatabaseWhenFree(this.path, (db) => db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
-      PRAGMA busy_timeout = 15000;
       CREATE TABLE IF NOT EXISTS answer_bank (
         owner_id TEXT NOT NULL,
         key TEXT NOT NULL,
@@ -54,7 +53,7 @@ export class SqliteAnswerBankStore implements AnswerBankStore {
         updated_at TEXT NOT NULL,
         PRIMARY KEY (owner_id, key)
       );
-    `);
+    `));
     this.selectAll = this.db.prepare("SELECT key, entry FROM answer_bank WHERE owner_id = ? ORDER BY key");
     this.upsert = this.db.prepare(
       "INSERT INTO answer_bank (owner_id, key, entry, updated_at) VALUES (?, ?, ?, ?) " +
