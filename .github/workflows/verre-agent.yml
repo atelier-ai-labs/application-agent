@@ -1,0 +1,305 @@
+# Verre's coding agent (HQ-005). Copy to .github/workflows/verre-agent.yml in a project repository.
+# Set-up and the reasons behind each choice: docs/mission-control/AGENTS.md in atelier-hq.
+#
+# Only Verre starts it (workflow_dispatch from its GitHub App), with one approved work order. Two jobs:
+#   agent:   the AI edits a checkout with a READ-ONLY token and no push credentials. Its only output is a patch.
+#   publish: no AI. It applies the patch, refuses workflow changes, pushes one branch (agent/...) and opens one
+#            pull request. It never merges and never deploys.
+# A fix round (input fix = 1) works on the existing PR instead: it starts from the agent branch, the brief is the
+# reviewer's blocking findings, and publish pushes one more commit to that branch (no new PR). Verre starts one
+# automatically when the reviewer says a PR has a blocking problem, at most twice per work order.
+# So the AI never holds a token that could push, merge or deploy, whatever the repository's settings are.
+name: Verre agent
+run-name: "Verre agent · ${{ inputs.ref }} · work order #${{ inputs.order_id }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      order_id: { description: "Work order id", required: true }
+      ref: { description: "Roadmap item, e.g. PP-004", required: true }
+      branch: { description: "Branch to create (agent/...)", required: true }
+      base: { description: "Branch the pull request goes into", required: true }
+      agent: { description: "claude or gemini", required: true }
+      model: { description: "Model for the agent", required: true }
+      sources: { description: "Data source hosts the agent may read, comma-separated (HQ-021)", required: false, default: "" }
+      brief: { description: "The work order (base64)", required: true }
+      fix: { description: "1 for a fix round on the existing PR", required: false, default: "" }
+
+permissions: {}   # each job asks for only what it needs
+
+concurrency:
+  group: verre-agent-${{ inputs.ref }}
+  cancel-in-progress: false
+
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read     # read the code; nothing in this job can write to the repository
+      id-token: write    # the Claude Code action's sign-in exchange
+    env:  # inputs reach the shell only as environment variables, never pasted into a script
+      ORDER_ID: ${{ inputs.order_id }}
+      ITEM: ${{ inputs.ref }}
+      BRANCH: ${{ inputs.branch }}
+      BASE: ${{ inputs.base }}
+      AGENT: ${{ inputs.agent }}
+      MODEL: ${{ inputs.model }}
+      BRIEF: ${{ inputs.brief }}
+      FIX: ${{ inputs.fix }}
+      SOURCES: ${{ inputs.sources }}
+    steps:
+      - name: Check the inputs
+        run: |
+          [[ "$ORDER_ID" =~ ^[0-9]+$ ]] || { echo "::error::bad order id"; exit 1; }
+          [[ "$ITEM" =~ ^[A-Z][A-Z0-9]{1,5}-[0-9]{3,}$ ]] || { echo "::error::bad item ref"; exit 1; }
+          [[ "$BRANCH" =~ ^agent/[a-z0-9._-]+$ ]] || { echo "::error::the branch must be agent/<ref>"; exit 1; }
+          [[ "$BASE" =~ ^[A-Za-z0-9._/-]+$ && "$BASE" != agent/* ]] || { echo "::error::bad base branch"; exit 1; }
+          [[ "$AGENT" == claude || "$AGENT" == gemini ]] || { echo "::error::unknown agent"; exit 1; }
+          [[ "$MODEL" =~ ^[a-z0-9.-]+$ ]] || { echo "::error::bad model name"; exit 1; }
+          [[ -z "$FIX" || "$FIX" == 1 ]] || { echo "::error::fix must be empty or 1"; exit 1; }
+          [[ -z "$SOURCES" || "$SOURCES" =~ ^[a-z0-9.-]+(,[a-z0-9.-]+){0,4}$ ]] || { echo "::error::bad data sources"; exit 1; }
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.fix == '1' && inputs.branch || inputs.base }}   # a fix round builds on the PR
+          persist-credentials: false   # the agent's checkout can't push anywhere
+
+      # The project's own set-up and checks live in the repository: .verre/setup.sh installs its dependencies
+      # and .verre/checks.sh runs the same tests and linters as its CI (see AGENTS.md, "Project checks").
+      # Installing here, before the AI starts and with no AI involved, means the agent never needs a package
+      # manager or the network to test its work. PP-011's agent couldn't install anything and worked blind.
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Install the project's dependencies (no AI)
+        run: |
+          if git cat-file -e HEAD:.verre/setup.sh 2>/dev/null; then
+            bash .verre/setup.sh
+          else
+            echo "No .verre/setup.sh in this repository: the agent installs what it needs itself."
+          fi
+
+      - name: Write the work order and the prompt
+        id: prompt
+        run: |
+          mkdir -p "$RUNNER_TEMP/verre"
+          printf '%s' "$BRIEF" | base64 -d > "$RUNNER_TEMP/verre/work-order.md"
+          git switch -C "$BRANCH"
+          eof="VERRE_$(openssl rand -hex 12)"
+          {
+            echo "text<<$eof"
+            cat <<'INTRO'
+          You are a coding agent working on one work order from Verre, the studio's project manager. The full
+          order is below: do what it asks, within its permissions and limits.
+
+          How this run works:
+          - You're in a checkout of this repository on a new branch. Make the changes and run the project's tests
+            and linters to check them.
+          - Don't commit, push, open pull requests or call the GitHub API. When you finish, this workflow commits
+            your changes and opens the pull request itself.
+          - If the repository has .verre/checks.sh, run `bash .verre/checks.sh` to check your work: it runs the
+            same tests and linters as CI, and the dependencies are already installed. After you finish, this
+            workflow runs it again itself and puts the result in the pull request.
+          - Don't edit anything under .github/workflows or .verre, and don't read, print or change secrets or
+            .env files.
+          - Finally, write a short summary to the summary path given below: what you changed, how you checked each
+            "Done when" item, and anything you weren't sure about. If you can't do the work, change nothing and
+            write why there.
+
+          INTRO
+            echo "The summary path is: $RUNNER_TEMP/verre/summary.md"
+            echo
+            cat "$RUNNER_TEMP/verre/work-order.md"
+            echo "$eof"
+          } >> "$GITHUB_OUTPUT"
+
+      # HQ-021: the project's data sources (Verre's project setting), so the agent can look at real data instead
+      # of guessing or stopping. Only these hosts, read-only: WebFetch for each; curl and wget stay blocked.
+      - name: Data sources the agent may read
+        id: sources
+        run: |
+          allow=""
+          IFS=',' read -ra hosts <<< "$SOURCES"
+          for h in "${hosts[@]}"; do
+            [[ "$h" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] || { echo "::error::bad host $h"; exit 1; }
+            allow="$allow \"WebFetch(domain:$h)\""
+          done
+          echo "allow=$allow" >> "$GITHUB_OUTPUT"
+          echo "Data sources: ${SOURCES:-none}"
+
+      - name: Claude Code
+        id: claude
+        if: env.AGENT == 'claude'
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}   # from `claude setup-token`
+          github_token: ${{ github.token }}
+          allowed_bots: atelier-ai-verre   # Verre's GitHub App starts this run; the action refuses other bots
+          prompt: ${{ steps.prompt.outputs.text }}
+          # Unattended, Claude Code only gets read-only tools unless they're listed. Allow exactly what the job
+          # needs: edit files in the checkout, write the summary, run the project's own install/test/lint
+          # commands and look at its own diff. Pushing, committing, gh and network tools stay blocked.
+          # `cd` and `npm --prefix` cover projects whose app lives in a subfolder (PuckPulse's frontend/): PP-008's
+          # agent couldn't run vitest there and had to leave its tests to CI.
+          claude_args: >-
+            --model ${{ inputs.model }}
+            --max-turns 80
+            --add-dir ${{ runner.temp }}/verre
+            --allowedTools "Edit" "MultiEdit" "Write" "Bash(cd:*)" "Bash(npm ci)" "Bash(npm install:*)" "Bash(npm run:*)" "Bash(npm --prefix:*)" "Bash(npx vitest:*)" "Bash(npx eslint:*)" "Bash(npm test:*)" "Bash(npx tsc:*)" "Bash(npx expo lint:*)" "Bash(pip install:*)" "Bash(python -m pytest:*)" "Bash(pytest:*)" "Bash(ruff:*)" "Bash(bash .verre/checks.sh)" "Bash(python -m pip install:*)" "Bash(python3 -m pytest:*)" "Bash(git status:*)" "Bash(git diff:*)" "Bash(ls:*)" ${{ steps.sources.outputs.allow }}
+            --disallowedTools "Bash(git push:*)" "Bash(git commit:*)" "Bash(gh:*)" "Bash(curl:*)" "Bash(wget:*)"
+
+      # Gemini work orders are dispatched by Verre to private atelier-hq's verre-agent-local.yml (using the
+      # local Antigravity runner so public repos never host self-hosted runners). This fallback handles direct
+      # runs if agy is preinstalled in a repo's runner.
+      - name: Antigravity CLI (Gemini)
+        if: env.AGENT == 'gemini'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PROMPT: ${{ steps.prompt.outputs.text }}
+        run: |
+          if ! command -v agy >/dev/null; then
+            echo "::error::Gemini work orders normally run via atelier-hq's private verre-agent-local.yml, and agy isn't installed in this runner."
+            exit 1
+          fi
+          agy -p "$PROMPT" --add-dir "$RUNNER_TEMP/verre" --sandbox --dangerously-skip-permissions --disable-slash-commands
+
+      - name: Package the agent's work as a patch
+        run: |
+          if git status --porcelain | grep -qE '\.github/workflows/|\.verre/'; then
+            echo "::error::The agent changed workflow or .verre files, which isn't allowed. Nothing will be published."; exit 1
+          fi
+          git add -A
+          if git diff --cached --quiet; then
+            echo "::error::The agent made no changes."; cat "$RUNNER_TEMP/verre/summary.md" 2>/dev/null; exit 1
+          fi
+          git diff --cached --binary > "$RUNNER_TEMP/verre/changes.patch"
+          [ -f "$RUNNER_TEMP/verre/summary.md" ] || echo "_The agent didn't write a summary._" > "$RUNNER_TEMP/verre/summary.md"
+
+      # After the patch is taken, so nothing the checks write ends up in it. The script comes from the base
+      # branch (HEAD: the agent can't commit), so an agent that edited .verre/checks.sh can't mark its own work.
+      - name: Run the project's checks on the agent's work (no AI)
+        run: |
+          w="$RUNNER_TEMP/verre"
+          if git cat-file -e HEAD:.verre/checks.sh 2>/dev/null; then
+            git show HEAD:.verre/checks.sh > "$w/checks.sh"
+            set +e; bash "$w/checks.sh" > "$w/checks.log" 2>&1; echo $? > "$w/checks.status"; set -e
+            tail -n 60 "$w/checks.log"
+          else
+            echo "none" > "$w/checks.status"; : > "$w/checks.log"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verre-work
+          path: |
+            ${{ runner.temp }}/verre/changes.patch
+            ${{ runner.temp }}/verre/summary.md
+            ${{ runner.temp }}/verre/work-order.md
+            ${{ runner.temp }}/verre/checks.status
+            ${{ runner.temp }}/verre/checks.log
+          retention-days: 7
+
+      # Claude Code's own record of the run: every tool it tried and whether it was allowed. The step's log
+      # hides it, so without this a "my commands were blocked" summary can't be checked (PP-011).
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claude.outputs.execution_file != ''
+        with:
+          name: verre-agent-transcript
+          path: ${{ steps.claude.outputs.execution_file }}
+          retention-days: 7
+
+  publish:
+    needs: agent
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write        # push the agent's branch
+      pull-requests: write   # open its pull request
+    env:
+      ORDER_ID: ${{ inputs.order_id }}
+      ITEM: ${{ inputs.ref }}
+      BRANCH: ${{ inputs.branch }}
+      BASE: ${{ inputs.base }}
+      AGENT: ${{ inputs.agent }}
+      MODEL: ${{ inputs.model }}
+      FIX: ${{ inputs.fix }}
+    steps:
+      # Pull requests opened with the built-in token don't trigger CI (GitHub's rule against loops). With the
+      # Verre Agent app set up (repo variable VERRE_AGENT_CLIENT_ID + secret VERRE_AGENT_APP_KEY), the push and the
+      # pull request come from the app instead, so the project's tests run on the agent's work.
+      - name: Token for the push (Verre Agent app, when set up)
+        id: app
+        if: ${{ vars.VERRE_AGENT_CLIENT_ID != '' }}
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.VERRE_AGENT_CLIENT_ID }}
+          private-key: ${{ secrets.VERRE_AGENT_APP_KEY }}
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.fix == '1' && inputs.branch || inputs.base }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: verre-work
+          path: ${{ runner.temp }}/verre
+
+      - name: Push the branch and open the pull request
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+        run: |
+          w="$RUNNER_TEMP/verre"
+          git switch -C "$BRANCH"
+          git apply --index "$w/changes.patch"
+          if git diff --cached --name-only | grep -qE '^(\.github/workflows|\.verre)/'; then
+            echo "::error::The patch changes workflow or .verre files, which isn't allowed. Nothing was pushed."; exit 1
+          fi
+          git config user.name "Verre agent"
+          git config user.email "verre-agent@users.noreply.github.com"
+          if [[ "$FIX" == 1 ]]; then msg="$ITEM: fix round for work order #$ORDER_ID ($AGENT, $MODEL)"
+          else msg="$ITEM: work order #$ORDER_ID ($AGENT, $MODEL)"; fi
+          git commit -q -m "$msg"
+          # Never forced: a fix round adds a commit on top of the PR's branch.
+          git push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$BRANCH"
+          if [[ "$FIX" == 1 ]]; then
+            {
+              echo "### 🔧 Fix round by **$AGENT** ($MODEL)"
+              echo
+              cat "$w/summary.md"
+              echo
+              case "$(cat "$w/checks.status" 2>/dev/null || echo none)" in
+                0) echo "✅ \`.verre/checks.sh\` passed after the fix." ;;
+                none) echo "This repository has no \`.verre/checks.sh\`, so only its CI checks the fix." ;;
+                *) echo "❌ \`.verre/checks.sh\` failed after the fix. The end of its output:"
+                   echo; echo '```'; tail -n 40 "$w/checks.log"; echo '```' ;;
+              esac
+            } > "$w/fix.md"
+            pr="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number -q '.[0].number')"
+            [[ -z "$pr" ]] || gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments" -F body=@"$w/fix.md" > /dev/null
+            exit 0
+          fi
+          title="$(head -n 1 "$w/work-order.md" | sed 's/^# Work order: //')"
+          {
+            echo "Work order #$ORDER_ID from Verre, done by **$AGENT** ($MODEL). Review it before merging: Verre and its agents never merge."
+            echo
+            echo "## The agent's summary"
+            cat "$w/summary.md"
+            echo
+            echo "## The project's checks, run by the workflow (no AI)"
+            case "$(cat "$w/checks.status" 2>/dev/null || echo none)" in
+              0) echo "✅ \`.verre/checks.sh\` passed on the agent's work." ;;
+              none) echo "This repository has no \`.verre/checks.sh\`, so only its CI checks this pull request." ;;
+              *) echo "❌ \`.verre/checks.sh\` failed on the agent's work. The end of its output:"
+                 echo; echo '```'; tail -n 40 "$w/checks.log"; echo '```' ;;
+            esac
+            echo
+            echo "<details><summary>The work order</summary>"
+            echo
+            cat "$w/work-order.md"
+            echo
+            echo "</details>"
+          } > "$w/pr.md"
+          gh pr create --base "$BASE" --head "$BRANCH" --title "$title" --body-file "$w/pr.md"
