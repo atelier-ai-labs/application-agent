@@ -8,6 +8,44 @@ export const DEFAULT_CAREER_AGENT_STATE_DB = ".local/career-agent/state.db";
 
 const lockWaitBuffer = new Int32Array(new SharedArrayBuffer(4));
 
+const STARTUP_BUSY_RETRY_LIMIT_MS = 60_000;
+const STARTUP_BUSY_RETRY_DELAY_MS = 500;
+
+const isBusyError = (error: unknown): boolean => {
+  const e = error as { code?: unknown; errcode?: unknown; message?: unknown };
+  return e?.errcode === 5 || e?.errcode === 6
+    || /database is locked|database table is locked|SQLITE_BUSY|SQLITE_LOCKED/i.test(String(e?.message ?? e?.code ?? ""));
+};
+
+/**
+ * Opens a SQLite file and runs its setup, waiting and retrying while another
+ * process holds the database busy (switching to WAL or creating tables needs a
+ * lock, and `busy_timeout` doesn't always cover that). Any other error, or a
+ * database still busy after `limitMs`, is thrown.
+ */
+export function openDatabaseWhenFree(
+  filePath: string,
+  setup: (db: DatabaseSync) => void,
+  limitMs = STARTUP_BUSY_RETRY_LIMIT_MS,
+  delayMs = STARTUP_BUSY_RETRY_DELAY_MS,
+): DatabaseSync {
+  const deadline = Date.now() + limitMs;
+  for (;;) {
+    let db: DatabaseSync | undefined;
+    try {
+      db = new DatabaseSync(filePath);
+      db.exec("PRAGMA busy_timeout = 15000;");
+      setup(db);
+      return db;
+    } catch (error) {
+      try { db?.close(); } catch { /* already closed */ }
+      if (!isBusyError(error) || Date.now() >= deadline) throw error;
+      console.warn(`[career-agent] state database is busy; retrying in ${delayMs}ms`);
+      Atomics.wait(lockWaitBuffer, 0, 0, delayMs);
+    }
+  }
+}
+
 // Keys and values are stored as UTF-8 bytes, not TEXT: submission-fence keys
 // contain a NUL separator ("application-…\0career-job-…"), and SQLite text cut
 // them short at it (caught by the import check, 2026-11-10).
@@ -49,13 +87,11 @@ export class SqliteKeyValueStorage implements KeyValueStorage {
   constructor(filePath = DEFAULT_CAREER_AGENT_STATE_DB) {
     this.filePath = resolve(filePath);
     mkdirSync(dirname(this.filePath), { recursive: true, mode: 0o700 });
-    this.db = new DatabaseSync(this.filePath);
-    this.db.exec(`
+    this.db = openDatabaseWhenFree(this.filePath, (db) => db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
-      PRAGMA busy_timeout = 15000;
       CREATE TABLE IF NOT EXISTS kv (key BLOB PRIMARY KEY, value BLOB NOT NULL);
-    `);
+    `));
     this.select = this.db.prepare("SELECT value FROM kv WHERE key = ?");
     this.upsert = this.db.prepare("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
     this.remove = this.db.prepare("DELETE FROM kv WHERE key = ?");

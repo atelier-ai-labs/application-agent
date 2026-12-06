@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { SqliteKeyValueStorage } from "../application-agent/automation/runtime/sqliteKeyValueStorage";
+import { SqliteKeyValueStorage, openDatabaseWhenFree } from "../application-agent/automation/runtime/sqliteKeyValueStorage";
 import { FileKeyValueStorage } from "../application-agent/automation/runtime/fileKeyValueStorage";
 import { openStateStorage } from "../application-agent/automation/runtime/stateStorage";
 import { LocalStorageCareerRepository } from "../application-agent/src/persistence/careerRepository";
@@ -110,5 +110,52 @@ describe("SQLite state storage", () => {
     const fromJsonPath = openStateStorage(json);
     expect(fromJsonPath).toBeInstanceOf(SqliteKeyValueStorage);
     expect(fromJsonPath.getItem("k")).toBe("v");
+  });
+
+  it("waits and retries a busy database on startup, then opens normally", () => {
+    const { db } = location();
+    let attempts = 0;
+    const opened = openDatabaseWhenFree(db, (connection) => {
+      if (++attempts < 3) throw Object.assign(new Error("database is locked"), { errcode: 5 });
+      connection.exec("CREATE TABLE ok (id INTEGER)");
+    }, 5_000, 5);
+    expect(attempts).toBe(3);
+    expect(opened.prepare("SELECT count(*) AS n FROM ok").get()).toEqual({ n: 0 });
+    opened.close();
+  });
+
+  it("starts normally once another process releases a real exclusive lock on the database", async () => {
+    const { directory, db } = location();
+    const holder = join(directory, "holder.mjs");
+    writeFileSync(holder, `
+      import { DatabaseSync } from "node:sqlite";
+      const db = new DatabaseSync(process.argv[2]);
+      db.exec("CREATE TABLE seed (id INTEGER); BEGIN EXCLUSIVE;");
+      console.log("locked");
+      setTimeout(() => { db.exec("COMMIT"); db.close(); }, 1500);
+    `);
+    const child = spawn(process.execPath, ["--no-warnings", holder, db], { stdio: ["ignore", "pipe", "inherit"] });
+    const exited = new Promise<number>((resolvePromise) => child.on("exit", (code) => resolvePromise(code ?? 1)));
+    await new Promise<void>((resolvePromise, reject) => {
+      child.stdout!.once("data", () => resolvePromise());
+      child.on("error", reject);
+    });
+    const started = Date.now();
+    // Synchronous, like listener startup: blocks until the other process lets go.
+    const storage = new SqliteKeyValueStorage(db);
+    expect(Date.now() - started).toBeGreaterThan(500);
+    storage.setItem("k", "v");
+    expect(new SqliteKeyValueStorage(db).getItem("k")).toBe("v");
+    expect(await exited).toBe(0);
+  }, 30_000);
+
+  it("gives up on a database that stays busy, and does not retry other errors", () => {
+    const { db } = location();
+    let attempts = 0;
+    expect(() => openDatabaseWhenFree(db, () => { attempts++; throw new Error("database is locked"); }, 50, 5)).toThrow("locked");
+    expect(attempts).toBeGreaterThan(1);
+    attempts = 0;
+    expect(() => openDatabaseWhenFree(db, () => { attempts++; throw new Error("syntax error"); }, 5_000, 5)).toThrow("syntax");
+    expect(attempts).toBe(1);
   });
 });

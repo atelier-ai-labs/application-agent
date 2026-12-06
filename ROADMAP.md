@@ -110,7 +110,7 @@ question"; each application's questions already arrive in one message with one n
 
 #### AA-006 — Listener retries a busy database on startup
 
-- **Status:** planned
+- **Status:** done
 - **Priority:** P2
 - **Goal:** The Slack listener retries a busy database instead of crashing on startup.
 
