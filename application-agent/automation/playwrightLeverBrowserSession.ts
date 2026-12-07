@@ -2159,7 +2159,7 @@ export class PlaywrightLeverBrowserSession implements LeverBrowserSession {
           tagName: element.tagName.toLowerCase(),
         };
       }).catch(() => undefined);
-      if (!details || details.insideForm || details.type === "submit" || details.href?.toLowerCase().startsWith("javascript:")) continue;
+      if (!details || details.insideForm || details.type === "submit" || /^\s*(?:javascript|data|vbscript):/i.test(details.href ?? "")) continue;
       if (details.labels.some((value) => isAccountGatedApplyLabel(value))) accountGated = true;
       const label = details.labels.find((value) => isApplicationDiscoveryControlLabel(value));
       if (!label) continue;
@@ -2523,7 +2523,7 @@ export class PlaywrightLeverBrowserSession implements LeverBrowserSession {
         ? control.name
         : undefined;
       const groupControls = radioGroupName
-        ? Array.from(document.querySelectorAll(`input[type="radio"][name="${radioGroupName.replace(/"/g, "\\\"")}"]`))
+        ? Array.from(document.querySelectorAll(`input[type="radio"][name="${CSS.escape(radioGroupName)}"]`))
         : control.getAttribute("role") === "radio"
           ? Array.from(control.closest('[role="radiogroup"]')?.querySelectorAll('[role="radio"]') ?? [])
           : [];

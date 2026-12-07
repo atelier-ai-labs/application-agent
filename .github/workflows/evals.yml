@@ -5,6 +5,9 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
 # Soft gate: report baseline without failing the required merge path.
 # To make blocking later: remove continue-on-error, set EVALS_FAIL_ON_ERROR=1,
 # and require this check in branch protection. See evals/README.md.
