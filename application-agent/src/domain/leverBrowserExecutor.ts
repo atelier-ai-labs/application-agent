@@ -2540,9 +2540,11 @@ export function isTrustedAutomaticConfirmation(
   if (!decodedSegments.includes(target.postingId) && !correlatedQuery) return false;
   if (!result.evidence.includes("submit:clicked; confirmation:url")) return false;
   const providerHost = observed.hostname.toLowerCase();
-  if (target.provider === "ashby" && !providerHost.endsWith("ashbyhq.com")) return false;
-  if (target.provider === "lever" && !providerHost.endsWith("lever.co")) return false;
-  if (target.provider === "greenhouse" && !/(?:greenhouse.io|greenhouse.com)$/.test(providerHost)) return false;
+  // The domain itself or a subdomain of it: "jobs.lever.co" passes, "evil-lever.co" doesn't (CodeQL js/incomplete-url-substring-sanitization).
+  const onDomain = (...domains: string[]) => domains.some((d) => providerHost === d || providerHost.endsWith(`.${d}`));
+  if (target.provider === "ashby" && !onDomain("ashbyhq.com")) return false;
+  if (target.provider === "lever" && !onDomain("lever.co")) return false;
+  if (target.provider === "greenhouse" && !onDomain("greenhouse.io", "greenhouse.com")) return false;
   return true;
 }
 

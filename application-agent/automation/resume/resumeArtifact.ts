@@ -84,15 +84,16 @@ function safeManifestText(value: unknown): value is string {
     !/[\u0000-\u001F\u007F]/.test(value);
 }
 
+const XML_NAMED_ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+
+/** One pass, so an escaped entity stays escaped once: "&amp;lt;" becomes "&lt;", not "<" (CodeQL js/double-escaping). */
 function decodeXmlEntities(value: string): string {
-  return value
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_match, code: string) => String.fromCodePoint(Number(code)))
-    .replace(/&#x([0-9a-f]+);/gi, (_match, code: string) => String.fromCodePoint(Number.parseInt(code, 16)));
+  return value.replace(/&(amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);/gi, (match, name: string) => {
+    const lower = name.toLowerCase();
+    if (lower in XML_NAMED_ENTITIES) return XML_NAMED_ENTITIES[lower];
+    const code = lower.startsWith("#x") ? Number.parseInt(lower.slice(2), 16) : Number(lower.slice(1));
+    return Number.isInteger(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+  });
 }
 
 function cleanExtractedText(value: string): string {
