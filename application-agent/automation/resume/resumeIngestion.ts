@@ -51,6 +51,8 @@ interface ParsedResume {
   education: EducationRecord[];
   projects: CandidateProject[];
   certifications: CertificationRecord[];
+  fullName?: string;
+  email?: string;
   linkedinUrl?: string;
   websiteUrl?: string;
   preferredWorkLocation?: string;
@@ -208,6 +210,30 @@ function labeledProfileUrls(text: string): { linkedinUrl?: string; websiteUrl?: 
   };
 }
 
+const EMAIL_PATTERN = /(?:^|[\s<(|:])([A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})(?=$|[\s>)|,;.])/;
+const NAME_PATTERN = /^\p{Lu}[\p{L}'’.-]*(?:\s+\p{Lu}[\p{L}'’.-]*){1,3}$/u;
+
+/** Name and email come only from the header: the lines before the first section heading. */
+function headerIdentity(text: string): { fullName?: string; email?: string } {
+  const header: string[] = [];
+  for (const rawLine of text.split("\n")) {
+    const line = normalizeWhitespace(rawLine);
+    if (!line) continue;
+    if (sectionHeading(line)) break;
+    header.push(line);
+    if (header.length >= 8) break;
+  }
+  const email = header.map((line) => EMAIL_PATTERN.exec(line)?.[1]).find((value): value is string => Boolean(value));
+  const nameLine = header[0];
+  const fullName = nameLine && !/[@\d:/]/.test(nameLine) && NAME_PATTERN.test(nameLine) && !(likelyUnmappedSectionHeading(nameLine) && !header.slice(1).some((line) => EMAIL_PATTERN.test(line)))
+    ? safeText(titleCaseIfAllCaps(nameLine), 120)
+    : undefined;
+  return {
+    ...(fullName ? { fullName } : {}),
+    ...(email ? { email: email.toLowerCase() } : {}),
+  };
+}
+
 function labeledProfileFacts(text: string): {
   preferredWorkLocation?: string;
   availabilityStartDate?: string;
@@ -238,6 +264,11 @@ function sectionHeading(line: string): SectionName | undefined {
     .replace(/[|:]+$/g, "")
     .toLowerCase();
   return SECTION_NAMES[key];
+}
+
+function titleCaseIfAllCaps(value: string): string {
+  if (value !== value.toUpperCase()) return value;
+  return value.toLowerCase().replace(/(^|[\s'’.-])(\p{L})/gu, (_m, sep: string, ch: string) => sep + ch.toUpperCase());
 }
 
 function likelyUnmappedSectionHeading(line: string): boolean {
@@ -576,6 +607,7 @@ function parseResume(text: string, fingerprint: string, familyId: ResumeFamilyId
     education: educationFromSection(sections.get("education") ?? [], provenance),
     projects: groundedProjects,
     certifications: certificationsFromSection(sections.get("certifications") ?? [], provenance),
+    ...headerIdentity(text),
     ...labeledProfileUrls(text),
     ...labeledProfileFacts(text),
     warnings: employmentResult.skipped > 0
@@ -643,6 +675,8 @@ function mergeProfile(profile: CandidateProfile, parsed: ParsedResume, family: R
     ...profile,
     identity: {
       ...profile.identity,
+      ...(profile.identity.fullName == null && parsed.fullName ? { fullName: parsed.fullName } : {}),
+      ...(profile.identity.email == null && parsed.email ? { email: parsed.email } : {}),
       ...(profile.identity.linkedinUrl == null && parsed.linkedinUrl ? { linkedinUrl: parsed.linkedinUrl } : {}),
       ...(profile.identity.websiteUrl == null && parsed.websiteUrl ? { websiteUrl: parsed.websiteUrl } : {}),
     },
