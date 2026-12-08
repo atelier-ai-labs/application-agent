@@ -165,6 +165,23 @@ describe("grounded local resume ingestion", () => {
     }
   });
 
+  it("imports an ALL-CAPS header name in title case", () => {
+    const directory = mkdtempSync(join(tmpdir(), "atelier-resume-caps-"));
+    try {
+      const artifact = join(directory, "resume.docx");
+      writeFileSync(artifact, minimalDocx([
+        "JORDAN EXAMPLE",
+        "jordan.example@example.com | Remote",
+        "SKILLS",
+        "AWS, contact@elsewhere.example",
+      ].join("\n")));
+      const imported = ingestResumeIntoProfile(privateProfile(), { familyId: "cloud-platform", artifactPath: artifact }).profile;
+      expect(imported.identity.fullName).toBe("Jordan Example");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("imports name and email from the header without overwriting existing values", () => {
     const directory = mkdtempSync(join(tmpdir(), "atelier-resume-identity-"));
     try {

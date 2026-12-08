@@ -225,8 +225,8 @@ function headerIdentity(text: string): { fullName?: string; email?: string } {
   }
   const email = header.map((line) => EMAIL_PATTERN.exec(line)?.[1]).find((value): value is string => Boolean(value));
   const nameLine = header[0];
-  const fullName = nameLine && !/[@\d:/]/.test(nameLine) && NAME_PATTERN.test(nameLine) && !likelyUnmappedSectionHeading(nameLine)
-    ? safeText(nameLine, 120)
+  const fullName = nameLine && !/[@\d:/]/.test(nameLine) && NAME_PATTERN.test(nameLine) && !(likelyUnmappedSectionHeading(nameLine) && !header.slice(1).some((line) => EMAIL_PATTERN.test(line)))
+    ? safeText(titleCaseIfAllCaps(nameLine), 120)
     : undefined;
   return {
     ...(fullName ? { fullName } : {}),
@@ -264,6 +264,11 @@ function sectionHeading(line: string): SectionName | undefined {
     .replace(/[|:]+$/g, "")
     .toLowerCase();
   return SECTION_NAMES[key];
+}
+
+function titleCaseIfAllCaps(value: string): string {
+  if (value !== value.toUpperCase()) return value;
+  return value.toLowerCase().replace(/(^|[\s'’.-])(\p{L})/gu, (_m, sep: string, ch: string) => sep + ch.toUpperCase());
 }
 
 function likelyUnmappedSectionHeading(line: string): boolean {
