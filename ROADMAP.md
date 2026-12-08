@@ -246,7 +246,7 @@ done when one other person uses it for two weeks with only the docs to go on.
 
 #### AA-016 — Résumé import into the profile
 
-- **Status:** planned
+- **Status:** done
 - **Priority:** P4
 - **Goal:** The most common form fields come straight from a résumé.
 

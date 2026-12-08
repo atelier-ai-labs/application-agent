@@ -157,9 +157,33 @@ describe("grounded local resume ingestion", () => {
       expect(JSON.stringify(result.artifact)).not.toContain("Platform Engineer");
       expect(result.profile.workAuthorization).toEqual(before.workAuthorization);
       expect(result.profile.workPreferences).toEqual(before.workPreferences);
-      expect(result.profile.identity).toEqual(before.identity);
+      expect(result.profile.identity).toEqual({ ...before.identity, fullName: "Jordan Example" });
       expect(result.profile.answerPolicies).toEqual(before.answerPolicies);
       expect(result.profile.approvedReusableAnswers).toEqual(before.approvedReusableAnswers);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("imports name and email from the header without overwriting existing values", () => {
+    const directory = mkdtempSync(join(tmpdir(), "atelier-resume-identity-"));
+    try {
+      const artifact = join(directory, "resume.docx");
+      writeFileSync(artifact, minimalDocx([
+        "Jordan Example",
+        "Jordan.Example@Example.com | Remote",
+        "SKILLS",
+        "AWS, contact@elsewhere.example",
+      ].join("\n")));
+      const imported = ingestResumeIntoProfile(privateProfile(), { familyId: "cloud-platform", artifactPath: artifact }).profile;
+      expect(imported.identity.fullName).toBe("Jordan Example");
+      expect(imported.identity.email).toBe("jordan.example@example.com");
+
+      const existing = privateProfile();
+      existing.identity = { ...existing.identity, fullName: "Existing Name", email: "me@example.org" };
+      const kept = ingestResumeIntoProfile(existing, { familyId: "cloud-platform", artifactPath: artifact }).profile;
+      expect(kept.identity.fullName).toBe("Existing Name");
+      expect(kept.identity.email).toBe("me@example.org");
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
