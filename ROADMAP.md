@@ -261,6 +261,11 @@ done when one other person uses it for two weeks with only the docs to go on.
 - **Priority:** P4
 - **Goal:** The most common form fields come straight from a résumé.
 
+**Done when:**
+- Uploading a résumé populates the profile fields (name, email, work history, education).
+- Errors during parsing are shown clearly so I can fix or retry.
+- The test suite passes.
+
 #### AA-017 — A short starter questionnaire
 
 - **Status:** planned
