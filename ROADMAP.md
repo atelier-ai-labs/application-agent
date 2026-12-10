@@ -43,7 +43,7 @@ Goal: a busy week still produces applications, and my part takes about 5 minutes
 for two weeks straight, every daily run starts its applications, questions average under 1.5 per form on the
 replay set, and nothing waits more than a day without me hearing about it.
 
-#### AA-001 — Answer every open question from one message
+#### AA-001 — Answer the "Waiting on you" board with one reply
 
 - **Status:** planned
 - **Priority:** P1
