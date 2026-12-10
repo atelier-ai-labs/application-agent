@@ -51,6 +51,7 @@ import { FileKeyValueStorage } from "../application-agent/automation/runtime/fil
 import { DurableSubmissionAuthority } from "../application-agent/automation/executionHost/submissionAuthority";
 import { ExecutionHostResponseError } from "../application-agent/src/service/executionHostClient";
 import { createCareerServiceQueueProcessor } from "../application-agent/automation/standaloneJobQueueWorker";
+import type { JobIntakeInput } from "../application-agent/src/domain/types";
 
 const capturedAt = "2026-09-01T12:00:00.000Z";
 const fieldId = "cards_question__field0_";
@@ -289,6 +290,9 @@ function runtimeOptions(stateFilePath: string, executor: ApplicationExecutor, ad
     executor,
     tracker: new InMemoryJobTracker(),
     notificationAdapter: adapter,
+    // Never the live job page: the default enricher fetched Mastra's real Ashby posting, and when Mastra edited it
+    // (2026-12-10) the test's job tied two résumés and CI went red with no code change.
+    postingEnricher: async (input: JobIntakeInput) => input,
     now: clock.now,
     createId: clock.createId,
   } as const;
