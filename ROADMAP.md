@@ -45,7 +45,7 @@ replay set, and nothing waits more than a day without me hearing about it.
 
 #### AA-001 — Answer the "Waiting on you" board with one reply
 
-- **Status:** planned
+- **Status:** done
 - **Priority:** P1
 - **Goal:** The "Waiting on you" board already lists every open question across every application in one
   Slack message. Next, answer them from there too, so I clear everything in one sitting instead of jumping
